@@ -52,4 +52,40 @@ class Run(unittest.TestCase):
     def test_sample_is_labelled(self):
         m=A.sample(NOW); self.assertTrue(all(e['title'].startswith('🧪 SAMPLE') for e in m['embeds']))
 
+import cardkit
+class Cards(unittest.TestCase):
+    G={'title':'Hollow <Knight> & Co','store':'Epic Games','worth':'$14.99','ends':NOW+dt.timedelta(days=6),'url':'https://e/hk','image':'https://img/hk.png'}
+    def setUp(self): self.posts=[]; self.sent=[]
+    def fake_render(self, page, name):
+        p=Path(tempfile.mkdtemp(),name); p.write_bytes(b'\x89PNG'+b'0'*2000); self.pages.append(page); return str(p)
+    pages=[]
+    def post(self, hook, payload, files): self.posts.append((payload,files)); return True
+    def send(self, hook, p): self.sent.append(p); return True
+
+    def test_card_content_and_escaping(self):
+        h=A.card_html(self.G)
+        for s in ('FREE GAMES','FREE TO KEEP','Epic Games','NORMALLY $14.99','Ends Wed Dec 2 · 9:00 PM CST','Hollow &lt;Knight&gt; &amp; Co','url("https://img/hk.png")'): self.assertIn(s,h)
+        self.assertNotIn('<Knight>',h)
+    def test_no_art_uses_brand_background(self):
+        h=A.card_html(dict(self.G,image=None)); self.assertNotIn('url(',h)
+        self.assertNotIn('url(',A.card_html(dict(self.G,image='javascript:alert(1)')))
+    def test_cards_on_attach_images(self):
+        ok=A.send_batch('H',[self.G,dict(self.G,title='Portal 2')],NOW,self.send,self.fake_render,self.post,{'DISCORD_PICK_IMAGES':'on'})
+        self.assertTrue(ok); self.assertEqual(self.sent,[]); payload,files=self.posts[0]
+        self.assertEqual([n for n,_ in files],['free-game-1.png','free-game-2.png'])
+        self.assertEqual(payload['embeds'][1]['image'],{'url':'attachment://free-game-2.png'}); self.assertNotIn('thumbnail',payload['embeds'][0])
+    def test_falls_back_to_text(self):
+        on={'DISCORD_PICK_IMAGES':'on'}
+        self.assertTrue(A.send_batch('H',[self.G],NOW,self.send,lambda p,n:None,self.post,on))            # render failed
+        self.assertTrue(A.send_batch('H',[self.G],NOW,self.send,self.fake_render,lambda h,p,f:False,on))  # upload refused
+        self.assertEqual(len(self.sent),2); self.assertEqual(self.sent[0]['embeds'][0]['thumbnail'],{'url':'https://img/hk.png'})
+        A.send_batch('H',[self.G],NOW,self.send,self.fake_render,self.post,{}); self.assertEqual((len(self.sent),len(self.posts)),(3,0))  # off by default
+    def test_multipart_body(self):
+        p=Path(tempfile.mkdtemp(),'a.png'); p.write_bytes(b'PNGDATA')
+        body,ctype=cardkit.multipart({'embeds':[]},[('a.png',str(p))])
+        self.assertTrue(ctype.startswith('multipart/form-data; boundary=')); self.assertIn(b'name="files[0]"; filename="a.png"',body); self.assertIn(b'PNGDATA',body)
+    @unittest.skipUnless(cardkit.chrome(),'needs Chrome (present on GitHub runners)')
+    def test_real_render(self):
+        out=cardkit.render(A.card_html(dict(self.G,image=None)),'r.png'); self.assertTrue(out); self.assertEqual(Path(out).read_bytes()[:4],b'\x89PNG')
+
 if __name__=='__main__': unittest.main()
