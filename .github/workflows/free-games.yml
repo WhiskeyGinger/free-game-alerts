@@ -47,6 +47,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PING_ROLE_ID: ${{ vars.PING_ROLE_ID || '1575983225829064734' }}
           MODE: ${{ inputs.mode || 'run' }}
+          DISCORD_PICK_IMAGES: ${{ vars.DISCORD_PICK_IMAGES || 'on' }}   # Odds & Ends picture card per game (off: text only)
         run: python alerts.py
 
       - name: Save posted-games memory

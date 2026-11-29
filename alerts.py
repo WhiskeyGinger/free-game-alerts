@@ -161,6 +161,45 @@ def deliver(hook, payload, opener=urllib.request.urlopen, sleep=time.sleep, atte
         if a<attempts-1: sleep(2**(a+1))
     return False
 
+# --- picture cards --------------------------------------------------------------------------------------------------
+import cardkit
+
+def card_html(g):
+    """Odds & Ends picture card for one free game: the store's own promo art as the background (darkened so text reads),
+    FREE badge, store, end time, title and normal price. No art: the brand gradient."""
+    e=cardkit.esc
+    img=re.sub(r'["\\<>\s]','',str(g.get('image') or ''))
+    bg=None
+    if img.startswith(('http://','https://','file://')):     # the art fills the card, darkened on the text side
+        bg=('linear-gradient(90deg,rgba(6,9,5,.94) 0%%,rgba(6,9,5,.78) 50%%,rgba(6,9,5,.30) 100%%),'
+            'linear-gradient(0deg,rgba(6,9,5,.92) 0%%,rgba(6,9,5,0) 50%%),url("%s") center/cover no-repeat,#0a0d08')%img
+    ends=('Ends '+central(g['ends']).replace(', ',' · ',1)) if g.get('ends') else 'Limited time'
+    worth=('NORMALLY %s'%g['worth']) if g.get('worth') else 'FREE TO KEEP'
+    body=('<div class="row"><div class="badge m">FREE</div><div class="kind">%s</div><div class="when">%s</div></div>'
+          '<div style="font-weight:800;font-size:56px;line-height:1.1;margin:22px 0 26px;max-width:860px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">%s</div>'
+          '<div class="box" style="max-width:720px"><div><div class="big">%s</div><div class="src m">KEEP IT FOREVER · CLAIM BEFORE IT ENDS</div></div>'
+          '<div><div class="num grn m">$0</div></div></div>')%(e(g['store']),e(ends),e(g['title']),e(worth))
+    return cardkit.page(body,'FREE GAMES','FREE TO KEEP',bg=bg,foot_left='%s · full game, no strings'%g['store'],foot_right='Claim link below')
+
+def card_message(games, now, render=None):
+    """(payload, files): the normal message with each game's card as its embed image (thumbnail dropped), or files=[]."""
+    render=render or cardkit.render
+    m=message(games,now); files=[]
+    for i,(g,em) in enumerate(zip(games,m['embeds'])):
+        name='free-game-%d.png'%(i+1)
+        try: path=render(card_html(g),name)
+        except Exception: path=None
+        if not path: continue
+        em.pop('thumbnail',None); em['image']={'url':'attachment://'+name}; files.append((name,path))
+    return m,files
+
+def send_batch(hook, games, now, send=deliver, render=None, post=None, env=None):
+    """Picture cards when DISCORD_PICK_IMAGES=on; otherwise, or if the cards can't be made or uploaded, the text message."""
+    if cardkit.enabled(env):
+        m,files=card_message(games,now,render)
+        if files and (post or cardkit.post_files)(hook,with_ping(m),files): return True
+    return send(hook,message(games,now))
+
 # --- run ------------------------------------------------------------------------------------------------------------
 def run(hook, now=None, get=get_json, send=deliver, state_path=STATE_PATH, first_run_posts=True):
     now=now or dt.datetime.now(dt.timezone.utc); state=load_state(state_path)
@@ -170,17 +209,19 @@ def run(hook, now=None, get=get_json, send=deliver, state_path=STATE_PATH, first
     sent=0
     for i in range(0,len(new),10):
         batch=new[i:i+10]
-        if send(hook,message(batch,now)):
+        if send_batch(hook,batch,now,send):
             for g in batch: state[state_key(g)]=now.isoformat()
             sent+=len(batch)
     save_state(state,now,state_path)
     return {'found':len(games),'new':len(new),'posted':sent,'errors':errors}
 
+def SAMPLE_GAMES(now):
+    return [{'id':'s1','title':'Example Adventure','store':'Epic Games','worth':'$19.99','ends':now+dt.timedelta(days=6),'url':'https://store.epicgames.com/en-US/free-games','image':None},
+            {'id':'s2','title':'Example Racer','store':'Steam','worth':'$9.99','ends':now+dt.timedelta(days=2),'url':'https://store.steampowered.com','image':None}]
+
 def sample(now):
     """A clearly labelled SAMPLE message with made-up games, to check the layout. Records nothing."""
-    games=[{'id':'s1','title':'Example Adventure','store':'Epic Games','worth':'$19.99','ends':now+dt.timedelta(days=6),'url':'https://store.epicgames.com/en-US/free-games','image':None},
-           {'id':'s2','title':'Example Racer','store':'Steam','worth':'$9.99','ends':now+dt.timedelta(days=2),'url':'https://store.steampowered.com','image':None}]
-    m=message(games,now)
+    m=message(SAMPLE_GAMES(now),now)
     for e in m['embeds']: e['title']='🧪 SAMPLE — '+e['title']
     m['content']='🧪 **Sample message with made-up games** — this is what real alerts look like.'
     return m
@@ -189,7 +230,13 @@ def main():
     hook=os.environ.get('DISCORD_WEBHOOK_URL')
     if not hook: sys.exit('DISCORD_WEBHOOK_URL is not set (add it under Settings → Secrets and variables → Actions)')
     if os.environ.get('MODE')=='sample':
-        ok=deliver(hook,sample(dt.datetime.now(dt.timezone.utc))); print('sample delivered' if ok else 'sample failed'); sys.exit(0 if ok else 1)
+        now=dt.datetime.now(dt.timezone.utc); m=sample(now); ok=False
+        if cardkit.enabled():
+            cm,files=card_message(SAMPLE_GAMES(now),now)
+            for e,s in zip(cm['embeds'],m['embeds']): e['title']=s['title']
+            cm['content']=m['content']; ok=bool(files) and cardkit.post_files(hook,with_ping(cm),files)
+            print('sample cards:',len(files))
+        ok=ok or deliver(hook,m); print('sample delivered' if ok else 'sample failed'); sys.exit(0 if ok else 1)
     rep=run(hook); print(json.dumps(rep))
     if rep['errors'] and not rep['found']: sys.exit('No feed could be read: '+'; '.join(rep['errors']))
 if __name__=='__main__': main()

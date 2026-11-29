@@ -10,6 +10,10 @@ when the offer ends (Central time), and a claim link. DLC, loot, betas and free 
    - Name: `DISCORD_WEBHOOK_URL`, Secret: the webhook URL.
 3. Actions → Free game alerts → Run workflow (mode `sample` sends a labelled example; `run` checks for real).
 
+Each game is posted as an Odds & Ends picture card: the store's promo art, FREE badge, end time and normal price
+(`cardkit.py`, shared with the other scanners; rendered by the headless Chrome on GitHub's runners). If the card can't be
+made or uploaded, the normal text message goes out. Turn cards off with the repo variable `DISCORD_PICK_IMAGES=off`.
+
 Runs every 2 hours on GitHub's schedule. Posted games are remembered in the workflow cache.
 
 ## Files
