@@ -17,6 +17,12 @@ STORE_ICON={'Epic Games':'🟣','Steam':'🔵','GOG':'🟪'}
 COLOR=5763719
 CT_OFFSETS={True:-5,False:-6}
 
+
+def _who(name=None):
+    """House-style webhook identity (Odds & Ends cast avatar + name)."""
+    import cardkit
+    return cardkit.identity('gamer', name)
+
 def get_json(url, opener=urllib.request.urlopen, attempts=3, sleep=time.sleep):
     for a in range(attempts):
         try:
@@ -134,7 +140,7 @@ def message(games, now):
     """One Discord message, up to 10 games (Discord's limit of embeds per message)."""
     es=[embed(g) for g in games[:10]]
     es[-1]['footer']={'text':'Free Game Alerts · claim before the time runs out · '+central(now)}
-    return {'username':'Free Game Alerts','allowed_mentions':{'parse':[]},'embeds':es}
+    return {**_who(),'allowed_mentions':{'parse':[]},'embeds':es}
 
 
 PING_ROLE_ID=os.environ.get('PING_ROLE_ID','').strip()   # 🔔 role members pick in onboarding; pinged on each post
