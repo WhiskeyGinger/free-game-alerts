@@ -4,10 +4,11 @@ The same file is copied into each scanner repo; keep the copies identical. A car
 (logo mark, ODDS & ENDS wordmark, a channel tag, a pill on the right). Headless Chrome turns it into a PNG; Chrome
 is preinstalled on GitHub's Ubuntu runners. The PNG is attached to the webhook message, and the embed shows it with
 image = attachment://<name>. Any failure (no Chrome, render error, upload refused) returns None or False, so the
-caller sends its normal text message instead. Alerts are never lost because of a picture. No logos or trademarks of
-other companies are drawn; only text, colors and, where the source provides one, its own promo image.
+caller sends its normal text message instead (but not after UNSURE: see post_files). Alerts are never lost because
+of a picture. No logos or trademarks of other companies are drawn; only text, colors and, where the source provides
+one, its own promo image.
 """
-import html, json, os, shutil, subprocess, tempfile, time, urllib.error, urllib.request, uuid
+import html, http.client, json, os, shutil, subprocess, tempfile, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 W, H = 1000, 560
@@ -118,8 +119,12 @@ def multipart(payload, files):
     out.append(('--%s--\r\n' % b).encode())
     return b''.join(out), 'multipart/form-data; boundary=' + b
 
+UNSURE = 'unsure'   # truthy: the message was sent but Discord's answer never came, so it may be posted. Never resend it.
+
 def post_files(hook, payload, files, opener=urllib.request.urlopen, sleep=time.sleep, attempts=3, ua='OddsEndsCards/1.0'):
-    """POST a message with attached files. True when Discord accepted it. Never raises."""
+    """POST a message with attached files. True when Discord accepted it, False when it clearly did not (error answer,
+    or the request never went out), UNSURE when the request went out but no answer came back (timeout or dropped
+    connection while waiting). UNSURE is truthy, so callers neither retry nor fall back to text. Never raises."""
     try: data, ctype = multipart(payload, files)
     except OSError: return False
     url = hook + ('&' if '?' in hook else '?') + 'wait=true'
@@ -130,7 +135,8 @@ def post_files(hook, payload, files, opener=urllib.request.urlopen, sleep=time.s
         except urllib.error.HTTPError as e:
             if e.code == 429: sleep(2); continue
             if e.code < 500: return False
-        except (urllib.error.URLError, TimeoutError, OSError): pass
+        except urllib.error.URLError: pass                  # failed while connecting/sending: Discord got nothing
+        except (OSError, http.client.HTTPException): return UNSURE   # sent, but the answer was lost
         if a < attempts - 1: sleep(2 ** (a + 1))
     return False
 

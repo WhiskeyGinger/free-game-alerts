@@ -12,6 +12,11 @@ on:
         default: run
         type: choice
         options: [run, sample]
+      first_run_posts:
+        description: 'Only matters if the posted-games memory is missing: post every live game (ticked) instead of just remembering them (unticked)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -47,6 +52,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PING_ROLE_ID: ${{ vars.PING_ROLE_ID || '1575983225829064734' }}
           MODE: ${{ inputs.mode || 'run' }}
+          FIRST_RUN_POSTS: ${{ inputs.first_run_posts && 'on' || 'off' }}   # memory missing: post everything live (on) or just remember it (off)
           DISCORD_PICK_IMAGES: ${{ vars.DISCORD_PICK_IMAGES || 'on' }}   # Odds & Ends picture card per game (off: text only)
         run: python alerts.py
 

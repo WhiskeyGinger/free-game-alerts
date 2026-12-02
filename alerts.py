@@ -3,9 +3,9 @@
 Checks Epic Games' own free-games feed and GamerPower's public giveaway feed (Steam, GOG), and posts each new
 free game once to a Discord webhook. Only full games that are free to keep right now are posted: no DLC, loot,
 betas, or "free weekend" trials. Posted games are remembered in state.json (saved between runs by the workflow
-cache), so nothing is posted twice.
+cache), so nothing is posted twice. If that memory is missing, the run remembers what is live without posting it.
 """
-import datetime as dt, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import datetime as dt, http.client, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 EPIC_URL='https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US'
@@ -48,9 +48,13 @@ def key(title):
     return re.sub(r'[^a-z0-9]','',re.sub(r'\b(free|giveaway|steam|gog|epic games?|key|pc)\b','',str(title).lower()))
 
 # --- sources --------------------------------------------------------------------------------------------------------
-def epic_games(data, now):
+def unreadable(errors, source, bad):
+    """Note items a feed sent that we could not read (usually a feed format change), so the run fails loudly."""
+    if bad and errors is not None: errors.append('%s: could not read %d item(s) (%s)'%(source,len(bad),', '.join(sorted(set(bad)))))
+
+def epic_games(data, now, errors=None):
     """Games Epic is giving away right now (100% off, promotion window open)."""
-    out=[]
+    out=[]; bad=[]
     for e in ((data or {}).get('data') or {}).get('Catalog',{}).get('searchStore',{}).get('elements',[]) or []:
         try:
             promos=(e.get('promotions') or {}).get('promotionalOffers') or []
@@ -69,13 +73,18 @@ def epic_games(data, now):
             img=next((i.get('url') for i in e.get('keyImages') or [] if i.get('type') in ('OfferImageWide','DieselStoreFrontWide','Thumbnail')),None)
             out.append({'id':'epic:'+str(e.get('id')),'title':e.get('title'),'store':'Epic Games','worth':fmt if fmt and fmt!='0' else None,
                         'ends':parse_time(live[0]['endDate']),'url':url,'image':img})
-        except (KeyError,TypeError,AttributeError,IndexError): continue
+        except (KeyError,TypeError,AttributeError,IndexError) as x: bad.append(type(x).__name__)
+    unreadable(errors,'Epic',bad)
     return out
 
-def gamerpower_games(items, now):
-    """Full games free to keep on Steam/GOG (GamerPower type 'game', status active)."""
-    out=[]
-    for g in items if isinstance(items,list) else []:
+def gamerpower_games(items, now, errors=None, source='GamerPower'):
+    """Full games free to keep on Steam/GOG (GamerPower type 'game', status active). When there are none, GamerPower
+    answers {"status": 0, "status_message": ...} instead of a list; anything else that isn't a list is an error."""
+    out=[]; bad=[]
+    if not isinstance(items,list):
+        if not (isinstance(items,dict) and str(items.get('status'))=='0'): unreadable(errors,source,['not a list'])
+        return out
+    for g in items:
         try:
             if g.get('type')!='Game' or str(g.get('status','')).lower()!='active': continue
             plats=str(g.get('platforms',''))
@@ -87,15 +96,18 @@ def gamerpower_games(items, now):
             title=re.sub(r'\s*\((Steam|GOG|PC)\)\s*Giveaway\s*$','',str(g.get('title','')),flags=re.I).strip()
             out.append({'id':'gp:'+str(g.get('id')),'title':title,'store':store,'worth':worth,'ends':ends,
                         'url':g.get('open_giveaway_url') or g.get('gamerpower_url'),'image':g.get('image') or g.get('thumbnail')})
-        except (KeyError,TypeError,AttributeError): continue
+        except (KeyError,TypeError,AttributeError) as x: bad.append(type(x).__name__)
+    unreadable(errors,source,bad)
     return out
 
 def collect(now, get=get_json):
     games=[]; errors=[]
-    try: games+=epic_games(get(EPIC_URL),now)
+    try:
+        epic=epic_games(get(EPIC_URL),now,errors); games+=epic
+        if not epic: errors.append('Epic: 0 free games found (Epic always has one, so its feed format may have changed)')
     except Exception as e: errors.append('Epic: %s'%type(e).__name__)
     for p in GAMERPOWER_PLATFORMS:
-        try: games+=gamerpower_games(get(GAMERPOWER_URL+'?'+urllib.parse.urlencode({'platform':p,'type':'game'})),now)
+        try: games+=gamerpower_games(get(GAMERPOWER_URL+'?'+urllib.parse.urlencode({'platform':p,'type':'game'})),now,errors,'GamerPower %s'%p)
         except Exception as e: errors.append('GamerPower %s: %s'%(p,type(e).__name__))
     seen=set(); unique=[]
     for g in games:
@@ -106,13 +118,25 @@ def collect(now, get=get_json):
 
 # --- state ----------------------------------------------------------------------------------------------------------
 def load_state(path=STATE_PATH):
-    try: d=json.loads(Path(path).read_text()); return d if isinstance(d,dict) else {}
-    except (OSError,ValueError): return {}
+    """The saved memory, or None when there is none (first run, or the cache was cleared) or it can't be read."""
+    try: d=json.loads(Path(path).read_text()); return d if isinstance(d,dict) else None
+    except (OSError,ValueError): return None
 def save_state(state, now, path=STATE_PATH, keep_days=60):
     cutoff=(now-dt.timedelta(days=keep_days)).isoformat()
     state={k:v for k,v in state.items() if v>=cutoff}
     Path(path).parent.mkdir(parents=True,exist_ok=True); Path(path).write_text(json.dumps(state,indent=1,sort_keys=True))
-def state_key(g): return '%s|%s|%s'%(g['store'],key(g['title']),g['ends'].date().isoformat() if g.get('ends') else '')
+def state_keys(g):
+    """Memory keys for a game: the feed's own id (epic:<id>, gp:<id>) and store|title. No end date, so a giveaway whose
+    end date appears or changes (GamerPower N/A → a date, an Epic promo extended) is still the same giveaway."""
+    ks=['%s|%s'%(g['store'],key(g['title']))]
+    if g.get('id') and str(g['id']).split(':',1)[-1] not in ('','None'): ks.insert(0,str(g['id']))
+    return ks
+def old_state_key(g):
+    """The key used before Dec 2026 (store|title|end date), still read so games posted then aren't posted again."""
+    return '%s|%s|%s'%(g['store'],key(g['title']),g['ends'].date().isoformat() if g.get('ends') else '')
+def posted(g, state): return any(k in state for k in state_keys(g)+[old_state_key(g)])
+def remember(g, state, now):
+    for k in state_keys(g): state[k]=now.isoformat()
 
 # --- messages -------------------------------------------------------------------------------------------------------
 def central(t):
@@ -151,6 +175,8 @@ def with_ping(payload):
     return payload
 
 def deliver(hook, payload, opener=urllib.request.urlopen, sleep=time.sleep, attempts=3):
+    """True: posted. False: Discord refused it or never got it (safe to try again next run). cardkit.UNSURE: it was sent
+    but Discord's answer was lost (timeout/dropped connection), so it may be posted; not retried, to avoid doubles."""
     payload=with_ping(payload)
     url=hook+('&' if '?' in hook else '?')+'wait=true'
     for a in range(attempts):
@@ -163,7 +189,8 @@ def deliver(hook, payload, opener=urllib.request.urlopen, sleep=time.sleep, atte
                 except (TypeError,ValueError): sleep(2)
                 continue
             if e.code<500: return False
-        except (urllib.error.URLError,TimeoutError): pass
+        except urllib.error.URLError: pass                          # failed before Discord got it: safe to retry
+        except (OSError,http.client.HTTPException): return cardkit.UNSURE   # sent, answer lost: don't resend
         if a<attempts-1: sleep(2**(a+1))
     return False
 
@@ -200,26 +227,47 @@ def card_message(games, now, render=None):
     return m,files
 
 def send_batch(hook, games, now, send=deliver, render=None, post=None, env=None):
-    """Picture cards when DISCORD_PICK_IMAGES=on; otherwise, or if the cards can't be made or uploaded, the text message."""
+    """Picture cards when DISCORD_PICK_IMAGES=on; otherwise, or if the cards can't be made or were clearly refused, the
+    text message. Returns True, False, or cardkit.UNSURE (sent but unconfirmed: no text fallback, so no double post)."""
     if cardkit.enabled(env):
         m,files=card_message(games,now,render)
-        if files and (post or cardkit.post_files)(hook,with_ping(m),files): return True
+        ok=files and (post or cardkit.post_files)(hook,with_ping(m),files)
+        if ok: return ok
     return send(hook,message(games,now))
 
 # --- run ------------------------------------------------------------------------------------------------------------
-def run(hook, now=None, get=get_json, send=deliver, state_path=STATE_PATH, first_run_posts=True):
+def run(hook, now=None, get=get_json, send=deliver, state_path=STATE_PATH, first_run_posts=False):
+    """Post new games. With no saved memory (first run, or the cache was cleared) it only remembers what is live now,
+    so old giveaways aren't posted again, unless first_run_posts is set."""
     now=now or dt.datetime.now(dt.timezone.utc); state=load_state(state_path)
     games,errors=collect(now,get)
-    new=[g for g in games if state_key(g) not in state]
+    rep={'found':len(games),'new':0,'posted':0,'failed':0,'unsure':0,'seeded':0,'errors':errors}
+    if state is None and not first_run_posts:
+        if errors:      # don't save a half memory: the games of a feed that was down would all be posted next run
+            print('No saved memory and a feed had a problem: nothing posted or remembered; the next run tries again.')
+            return rep
+        state={}
+        for g in games: remember(g,state,now)
+        rep['seeded']=len(games); save_state(state,now,state_path)
+        print('No saved memory (first run, or the cache was cleared): remembered %d live game(s) without posting them. '
+              'Run the workflow with "first_run_posts" ticked to post them instead.'%len(games))
+        return rep
+    state=state or {}
+    new=[g for g in games if not posted(g,state)]
     new.sort(key=lambda g:(g['ends'] or now+dt.timedelta(days=365)))
-    sent=0
-    for i in range(0,len(new),10):
-        batch=new[i:i+10]
-        if send_batch(hook,batch,now,send):
-            for g in batch: state[state_key(g)]=now.isoformat()
-            sent+=len(batch)
-    save_state(state,now,state_path)
-    return {'found':len(games),'new':len(new),'posted':sent,'errors':errors}
+    rep['new']=len(new)
+    try:
+        for i in range(0,len(new),10):
+            batch=new[i:i+10]; ok=send_batch(hook,batch,now,send)
+            if not ok: rep['failed']+=len(batch); continue
+            for g in batch: remember(g,state,now)
+            rep['posted']+=len(batch)
+            if ok==cardkit.UNSURE:
+                rep['unsure']+=len(batch)
+                print('Discord did not confirm this post in time (it probably went through); counting it as posted so it '
+                      'is not sent twice: '+', '.join(g['title'] for g in batch))
+    finally: save_state(state,now,state_path)     # what was posted is always remembered, even if a later post fails
+    return rep
 
 def SAMPLE_GAMES(now):
     return [{'id':'s1','title':'Example Adventure','store':'Epic Games','worth':'$19.99','ends':now+dt.timedelta(days=6),'url':'https://store.epicgames.com/en-US/free-games','image':None},
@@ -243,6 +291,15 @@ def main():
             cm['content']=m['content']; ok=bool(files) and cardkit.post_files(hook,with_ping(cm),files)
             print('sample cards:',len(files))
         ok=ok or deliver(hook,m); print('sample delivered' if ok else 'sample failed'); sys.exit(0 if ok else 1)
-    rep=run(hook); print(json.dumps(rep))
-    if rep['errors'] and not rep['found']: sys.exit('No feed could be read: '+'; '.join(rep['errors']))
+    rep=run(hook,first_run_posts=os.environ.get('FIRST_RUN_POSTS','off').lower() in ('on','true','1')); print(json.dumps(rep))
+    why=failure(rep)
+    if why: sys.exit('Run failed: '+why)
+
+def failure(rep):
+    """One plain-English line saying why the run should be marked failed, or '' when all went well."""
+    why=[]
+    if rep.get('failed'): why.append('%d new game(s) could not be posted to Discord (webhook deleted or refused?); they will be tried again next run'%rep['failed'])
+    if rep.get('errors'): why.append('feed problem: '+'; '.join(rep['errors']))
+    return ' | '.join(why)
+
 if __name__=='__main__': main()
