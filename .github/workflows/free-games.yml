@@ -30,14 +30,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Restore posted-games memory
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .state
           key: posted-${{ github.run_id }}
@@ -58,7 +58,7 @@ jobs:
 
       - name: Save posted-games memory
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .state
           key: posted-${{ github.run_id }}
