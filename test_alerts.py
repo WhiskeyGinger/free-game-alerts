@@ -178,3 +178,30 @@ class NoDoublePosts(unittest.TestCase):
         self.check(lambda o: cardkit.post_files('https://hook.invalid/x',{'embeds':[]},[('a.png',str(p))],opener=o,sleep=lambda s:None))
 
 if __name__=='__main__': unittest.main()
+
+
+class DiscordSafeLinks(unittest.TestCase):
+    def test_spaces_in_art_and_claim_links_are_escaped(self):
+        import alerts
+        e=alerts.embed({'title':'X','store':'Epic Games','url':'https://store.epicgames.com/en-US/p/x y',
+                        'image':'https://cdn1.epicgames.com/offer/EGS_Some Game_2560x1440.jpg'})
+        self.assertEqual(e['thumbnail']['url'],'https://cdn1.epicgames.com/offer/EGS_Some%20Game_2560x1440.jpg')
+        self.assertEqual(e['url'],'https://store.epicgames.com/en-US/p/x%20y')
+        self.assertNotIn(' ',e['description'].split('](')[1])
+
+    def test_non_web_links_dropped_and_good_ones_untouched(self):
+        import alerts
+        self.assertIsNone(alerts.web_url('javascript:alert(1)'))
+        self.assertIsNone(alerts.web_url(None))
+        u='https://www.gamerpower.com/open/x?a=1&b=%20'
+        self.assertEqual(alerts.web_url(u),u)
+
+    def test_refusal_logs_code_and_reason_never_the_webhook(self):
+        import alerts, io, urllib.error, contextlib
+        def opener(req,timeout=30):
+            raise urllib.error.HTTPError(req.full_url,400,'Bad',{},io.BytesIO(b'{"message":"Invalid Form Body","code":50035}'))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertFalse(alerts.deliver('https://discord.com/api/webhooks/1/secret',{'embeds':[]},opener=opener,sleep=lambda s:None))
+        self.assertIn('HTTP 400',out.getvalue()); self.assertIn('Invalid Form Body',out.getvalue())
+        self.assertNotIn('secret',out.getvalue())
