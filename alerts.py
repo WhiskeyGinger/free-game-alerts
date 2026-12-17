@@ -149,7 +149,22 @@ def central(t):
     dst=start<=t<end; local=t+dt.timedelta(hours=CT_OFFSETS[dst])
     return local.strftime('%a %b ')+str(local.day)+local.strftime(', %I:%M %p ').replace(' 0',' ')+('CDT' if dst else 'CST')
 
+def web_url(u):
+    """A link Discord accepts in an embed, or None. Store feeds sometimes send image/claim links with spaces or other
+    unescaped characters (Epic's art file names), and Discord refuses the whole message (400) for one bad URL."""
+    u=str(u or '').strip()
+    if not u.startswith(('http://','https://')): return None
+    u=urllib.parse.quote(u,safe=":/?#[]@!$&'()*+,;=%~")
+    return u if len(u)<=2000 else None
+
+def refusal(e):
+    """Discord's HTTP code and short error text for the log (never the webhook URL)."""
+    try: body=e.read().decode('utf-8','replace')[:300]
+    except Exception: body=''
+    return 'Discord refused the post: HTTP %s %s'%(getattr(e,'code','?'),re.sub(r'https?://\S+','<url>',body).replace('\n',' '))
+
 def embed(g):
+    g=dict(g,url=web_url(g.get('url')),image=web_url(g.get('image')))
     lines=[]
     lines.append('💰 Normally **%s**'%g['worth'] if g.get('worth') else '💰 Free to keep')
     lines.append('⏰ Free until **%s**'%central(g['ends']) if g.get('ends') else '⏰ Free for a limited time')
@@ -188,7 +203,7 @@ def deliver(hook, payload, opener=urllib.request.urlopen, sleep=time.sleep, atte
                 try: sleep(min(30,float(e.headers.get('Retry-After','2'))))
                 except (TypeError,ValueError): sleep(2)
                 continue
-            if e.code<500: return False
+            if e.code<500: print(refusal(e)); return False
         except urllib.error.URLError: pass                          # failed before Discord got it: safe to retry
         except (OSError,http.client.HTTPException): return cardkit.UNSURE   # sent, answer lost: don't resend
         if a<attempts-1: sleep(2**(a+1))

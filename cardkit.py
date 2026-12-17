@@ -157,7 +157,10 @@ def post_files(hook, payload, files, opener=urllib.request.urlopen, sleep=time.s
             with opener(req, timeout=60) as r: return 200 <= r.status < 300
         except urllib.error.HTTPError as e:
             if e.code == 429: sleep(2); continue
-            if e.code < 500: return False
+            if e.code < 500:
+                try: why = e.read().decode('utf-8', 'replace')[:300].replace('\n', ' ')
+                except Exception: why = ''
+                print('Discord refused the picture-card post: HTTP %s %s' % (e.code, why)); return False
         except urllib.error.URLError: pass                  # failed while connecting/sending: Discord got nothing
         except (OSError, http.client.HTTPException): return UNSURE   # sent, but the answer was lost
         if a < attempts - 1: sleep(2 ** (a + 1))
